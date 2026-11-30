@@ -105,6 +105,26 @@ Names match case-insensitively by default (`ComparisonOptions.IdentifierComparer
 (`DF__Users__Creat__3B75D760`) are matched by what they do rather than by name, and defaults are matched by column,
 so two databases built from the same script do not show false differences.
 
+## Synchronizing views, procedures, functions and triggers
+
+`ISqlScriptGenerator` (Infrastructure/SqlGeneration) turns selected differences into a `SyncScript`, and
+`ISynchronizationService` runs it against Target. Nothing runs unless the UI calls `ExecuteAsync` after the user
+has confirmed.
+
+- **What gets generated:** Source's stored text, byte for byte, with `CREATE` changed to `CREATE OR ALTER`
+  (plain `ALTER`/`CREATE` before SQL Server 2016 SP1), preceded by Source's `ANSI_NULLS` and `QUOTED_IDENTIFIER`
+  settings. Objects only in Target are dropped, and those steps are marked destructive. Trigger enabled state follows Source.
+  A function that changes between scalar and table-valued is dropped and recreated, with a warning about permissions.
+- **Order:** drops first, then creates and alters in dependency order from Source's `sys.sql_expression_dependencies`.
+- **Refused, with a reason:** tables (not yet), encrypted or CLR modules, and definitions whose name does not match
+  the object (renamed with `sp_rename`).
+- **One transaction:** the service runs every batch in a single transaction and rolls everything back on any error.
+  `SyncScript.ToSql()` renders the same script for View SQL, copy or save. It uses `XACT_ABORT` and a `SET NOEXEC ON`
+  guard after every batch, so running it in SSMS also stops and rolls back at the first error.
+- **Stale comparisons:** before changing anything, the service re-reads each object in Target. If it was created,
+  dropped or edited since the comparison, nothing is applied and the user is asked to compare again.
+- **Logging:** each executed batch is logged with the Target name and duration, and so are the start and the commit or rollback.
+
 ## Design decisions for known hard cases
 
 These are designed for in phase 1 and completed in later phases.
@@ -155,7 +175,7 @@ The schema comparer runs every registered `ISchemaObjectComparer`; nothing else 
 1. **Phase 1 (this):** solution structure, domain model, metadata reader, schema comparison engine, tests.
 2. **Phase 2:** WPF UI: connection screen with profiles and Test Connection, object tree, difference grid,
    side-by-side SQL diff, filtering, progress and cancellation.
-3. **Phase 3:** SQL script generator and synchronization: dependency ordering, transactions, preview, confirmation,
+3. **Phase 3:** SQL script generator and synchronization (views, procedures, functions and triggers done; tables next): dependency ordering, transactions, preview, confirmation,
    destructive-change warnings, execution log.
 4. **Phase 4:** data comparison: key-based, batched and hash-based for large tables, row and column differences,
    INSERT/UPDATE/DELETE sync with confirmation.
