@@ -88,6 +88,12 @@ public sealed class ObjectDifference
 
     public string? ErrorMessage { get; init; }
 
+    /// <summary>The Source model object (Table, View, StoredProcedure, ...), or null when it exists only in Target.</summary>
+    public object? SourceObject { get; init; }
+
+    /// <summary>The Target model object, or null when it exists only in Source.</summary>
+    public object? TargetObject { get; init; }
+
     public string QualifiedName => string.IsNullOrEmpty(Schema) ? Name : $"{Schema}.{Name}";
 
     /// <summary>The strongest change impact among this object's own differences and its children's.</summary>
@@ -114,6 +120,9 @@ public sealed class SchemaComparisonResult
 
     /// <summary>Top level objects: tables, views, procedures, functions and database triggers.</summary>
     public IReadOnlyList<ObjectDifference> Objects { get; init; } = [];
+
+    /// <summary>Object dependencies in Source, used to order synchronization steps.</summary>
+    public IReadOnlyList<Models.ObjectDependency> SourceDependencies { get; init; } = [];
 
     /// <summary>Environment warnings: collation, version or compatibility level mismatches.</summary>
     public IReadOnlyList<string> Warnings { get; init; } = [];

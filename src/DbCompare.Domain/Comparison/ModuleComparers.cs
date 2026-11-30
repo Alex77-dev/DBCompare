@@ -23,6 +23,8 @@ internal static class ModuleComparison
             SourceDefinition = source?.Definition,
             TargetDefinition = target?.Definition,
             ErrorMessage = error,
+            SourceObject = source,
+            TargetObject = target,
         };
     }
 

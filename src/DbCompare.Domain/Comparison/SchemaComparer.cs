@@ -38,6 +38,7 @@ public sealed class SchemaComparer : ISchemaComparer
             Source = source.Info,
             Target = target.Info,
             Objects = objects,
+            SourceDependencies = source.Dependencies,
             Warnings = EnvironmentWarnings(source.Info, target.Info),
         };
     }

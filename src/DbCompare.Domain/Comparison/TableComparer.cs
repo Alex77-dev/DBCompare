@@ -27,6 +27,8 @@ public sealed class TableComparer : ITableComparer, ISchemaObjectComparer
             Schema = any.Name.Schema,
             Name = any.Name.Name,
             Status = DifferenceBuilder.StatusFor(source, target),
+            SourceObject = source,
+            TargetObject = target,
         };
         AddKeyWarnings(diff, source, target);
         if (source is null || target is null)

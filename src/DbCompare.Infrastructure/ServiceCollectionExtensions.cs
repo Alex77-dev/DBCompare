@@ -1,6 +1,7 @@
 using DbCompare.Application.Interfaces;
 using DbCompare.Infrastructure.Metadata;
 using DbCompare.Infrastructure.Profiles;
+using DbCompare.Infrastructure.SqlGeneration;
 using DbCompare.Infrastructure.SqlServer;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -12,6 +13,8 @@ public static class ServiceCollectionExtensions
     {
         services.AddSingleton<IDatabaseConnectionFactory, SqlConnectionFactory>();
         services.AddSingleton<IDatabaseMetadataReader, SqlServerMetadataReader>();
+        services.AddSingleton<ISqlScriptGenerator, SqlServerScriptGenerator>();
+        services.AddSingleton<ISynchronizationService, SqlSynchronizationService>();
         if (OperatingSystem.IsWindows())
         {
             services.AddSingleton<ISecretProtector, DpapiSecretProtector>();
