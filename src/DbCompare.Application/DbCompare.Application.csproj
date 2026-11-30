@@ -8,6 +8,7 @@
     <ProjectReference Include="..\DbCompare.Domain\DbCompare.Domain.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="DiffPlex" Version="1.7.2" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.0.2" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.2" />
   </ItemGroup>

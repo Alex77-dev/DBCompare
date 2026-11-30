@@ -1,4 +1,6 @@
+using DbCompare.Application.Diff;
 using DbCompare.Application.Interfaces;
+using DbCompare.Application.Presentation;
 using DbCompare.Application.Services;
 using DbCompare.Domain.Comparison;
 using Microsoft.Extensions.DependencyInjection;
@@ -25,6 +27,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ISchemaComparer>(sp => new SchemaComparer(sp.GetServices<ISchemaObjectComparer>()));
 
         services.AddTransient<ISchemaComparisonService, SchemaComparisonService>();
+        services.AddSingleton<ITextDiffService, TextDiffService>();
+        services.AddSingleton<IObjectDefinitionFormatter, ObjectDefinitionFormatter>();
         return services;
     }
 }
