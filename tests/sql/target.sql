@@ -1,5 +1,10 @@
 -- DB Compare sample "Target" database: source.sql with deliberate differences, each marked below.
 
+
+-- Filtered indexes and computed columns need these; sqlcmd turns QUOTED_IDENTIFIER off unless run with -I.
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+GO
 CREATE TABLE dbo.Roles
 (
     Id   int          NOT NULL CONSTRAINT PK_Roles PRIMARY KEY,

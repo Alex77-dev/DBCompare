@@ -107,7 +107,7 @@
                            Visibility="{Binding HasResult, Converter={StaticResource BoolToVisibility}}" />
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="0,0,24,0"
                             Visibility="{Binding HasResult, Converter={StaticResource BoolToVisibility}}">
-                    <TextBlock Margin="0,0,14,0"><Run Text="≠" Foreground="{StaticResource {x:Static SystemColors.ControlTextBrushKey}}" FontWeight="Bold" /> <Run Text="{Binding ModifiedCount, Mode=OneWay}" FontWeight="SemiBold" /> modified</TextBlock>
+                    <TextBlock Margin="0,0,14,0"><Run Text="≠" FontWeight="Bold" /> <Run Text="{Binding ModifiedCount, Mode=OneWay}" FontWeight="SemiBold" /> modified</TextBlock>
                     <TextBlock Margin="0,0,14,0"><Run Text="+" FontWeight="Bold" /> <Run Text="{Binding SourceOnlyCount, Mode=OneWay}" FontWeight="SemiBold" /> missing in Target</TextBlock>
                     <TextBlock Margin="0,0,14,0"><Run Text="−" FontWeight="Bold" /> <Run Text="{Binding TargetOnlyCount, Mode=OneWay}" FontWeight="SemiBold" /> extra in Target</TextBlock>
                     <TextBlock Margin="0,0,14,0"><Run Text="=" FontWeight="Bold" /> <Run Text="{Binding EqualCount, Mode=OneWay}" FontWeight="SemiBold" /> equal</TextBlock>
