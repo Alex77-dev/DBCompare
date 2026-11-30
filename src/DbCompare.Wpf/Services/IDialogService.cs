@@ -1,4 +1,5 @@
 using DbCompare.Application.Connections;
+using DbCompare.Domain.Synchronization;
 
 namespace DbCompare.Wpf.Services;
 
@@ -13,4 +14,10 @@ public interface IDialogService
     void ShowInfo(string title, string message);
 
     bool Confirm(string title, string message);
+
+    /// <summary>
+    /// Shows the synchronization preview. With <paramref name="allowUpdate"/> it is also the confirmation;
+    /// returns true only when the user pressed Update Target.
+    /// </summary>
+    bool ShowSyncPreview(SyncScript script, bool allowUpdate);
 }
