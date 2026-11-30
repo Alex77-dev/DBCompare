@@ -1,5 +1,6 @@
 using System.Windows;
 using DbCompare.Application.Connections;
+using DbCompare.Domain.Synchronization;
 using DbCompare.Wpf.ViewModels;
 using DbCompare.Wpf.Views;
 using Microsoft.Extensions.DependencyInjection;
@@ -24,6 +25,12 @@ public sealed class DialogService(IServiceProvider services) : IDialogService
 
     public bool Confirm(string title, string message) =>
         Show(title, message, MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+
+    public bool ShowSyncPreview(SyncScript script, bool allowUpdate)
+    {
+        var window = new SyncPreviewWindow(new SyncPreviewViewModel(script, allowUpdate)) { Owner = ActiveWindow() };
+        return window.ShowDialog() == true && allowUpdate;
+    }
 
     private static MessageBoxResult Show(string title, string message, MessageBoxButton buttons, MessageBoxImage image)
     {

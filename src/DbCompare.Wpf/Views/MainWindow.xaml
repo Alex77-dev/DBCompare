@@ -103,7 +103,10 @@
         <Border DockPanel.Dock="Bottom" Background="{StaticResource PanelBackgroundBrush}" BorderBrush="{StaticResource PanelBorderBrush}"
                 BorderThickness="0,1,0,0" Padding="14,5">
             <DockPanel>
-                <TextBlock DockPanel.Dock="Right" Text="{Binding SelectionSummary}" Foreground="{StaticResource MutedTextBrush}"
+                <Button DockPanel.Dock="Right" Content="Update selected…" Command="{Binding UpdateCheckedCommand}" Margin="10,0,0,0" Padding="10,1"
+                        ToolTip="Preview and apply the checked objects to Target. Nothing changes until you confirm."
+                        Visibility="{Binding HasResult, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock DockPanel.Dock="Right" Text="{Binding SelectionSummary}" Foreground="{StaticResource MutedTextBrush}" VerticalAlignment="Center"
                            Visibility="{Binding HasResult, Converter={StaticResource BoolToVisibility}}" />
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="0,0,24,0"
                             Visibility="{Binding HasResult, Converter={StaticResource BoolToVisibility}}">
@@ -294,16 +297,18 @@
                         <controls:SideBySideDiffView x:Name="DiffView" Grid.Row="4" Diff="{Binding Diff}"
                                                      SourceHeader="{Binding SourceHeader}" TargetHeader="{Binding TargetHeader}" />
 
-                        <!-- Actions. Script generation and synchronization are phase 3; the buttons are placed now and stay disabled. -->
+                        <!-- Actions. Both open the preview first; only Update Target in the preview changes Target. -->
                         <DockPanel Grid.Row="5" Margin="0,10,0,0">
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                <Button Content="View SQL" IsEnabled="False" Margin="0,0,8,0" ToolTipService.ShowOnDisabled="True"
-                                        ToolTip="Script generation arrives in the next phase." />
-                                <Button Content="Update Target" IsEnabled="False" Style="{StaticResource PrimaryButton}" ToolTipService.ShowOnDisabled="True"
-                                        ToolTip="Synchronization arrives in the next phase. It will always show the SQL and ask before changing Target." />
+                                <Button Content="View SQL" Margin="0,0,8,0" ToolTipService.ShowOnDisabled="True"
+                                        Command="{Binding DataContext.ViewSqlCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                        ToolTip="{Binding DataContext.SyncHint, RelativeSource={RelativeSource AncestorType=Window}}" />
+                                <Button Content="Update Target…" Style="{StaticResource PrimaryButton}" ToolTipService.ShowOnDisabled="True"
+                                        Command="{Binding DataContext.UpdateTargetCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                        ToolTip="{Binding DataContext.SyncHint, RelativeSource={RelativeSource AncestorType=Window}}" />
                             </StackPanel>
-                            <TextBlock Text="Read-only view. Nothing here changes either database." Foreground="{StaticResource MutedTextBrush}"
-                                       VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding DataContext.SyncHint, RelativeSource={RelativeSource AncestorType=Window}}"
+                                       Foreground="{StaticResource MutedTextBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                         </DockPanel>
                     </Grid>
                 </Grid>

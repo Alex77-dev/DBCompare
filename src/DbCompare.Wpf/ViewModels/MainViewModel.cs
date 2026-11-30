@@ -21,6 +21,8 @@ public sealed class MainViewModel : ObservableObject
     private const string AllSchemas = "(All schemas)";
 
     private readonly ISchemaComparisonService _comparisonService;
+    private readonly ISqlScriptGenerator _scriptGenerator;
+    private readonly ISynchronizationService _synchronization;
     private readonly IDialogService _dialogs;
     private readonly ILogger<MainViewModel> _logger;
     private readonly Dictionary<SchemaObjectType, CategoryNodeViewModel> _categories;
@@ -39,11 +41,15 @@ public sealed class MainViewModel : ObservableObject
 
     public MainViewModel(
         ISchemaComparisonService comparisonService,
+        ISqlScriptGenerator scriptGenerator,
+        ISynchronizationService synchronization,
         IDialogService dialogs,
         DetailsViewModel details,
         ILogger<MainViewModel> logger)
     {
         _comparisonService = comparisonService;
+        _scriptGenerator = scriptGenerator;
+        _synchronization = synchronization;
         _dialogs = dialogs;
         _logger = logger;
         Details = details;
@@ -65,7 +71,10 @@ public sealed class MainViewModel : ObservableObject
         Schemas.Add(AllSchemas);
 
         ConnectCommand = new RelayCommand(EditConnections, () => !IsComparing);
-        CompareCommand = new AsyncRelayCommand(CompareAsync, () => CanCompare);
+        CompareCommand = new AsyncRelayCommand(CompareAsync, () => CanCompare && !IsSyncing);
+        ViewSqlCommand = new RelayCommand(ViewSql, () => CanSyncSelected);
+        UpdateTargetCommand = new AsyncRelayCommand(() => UpdateTargetAsync(SelectedDifferences()), () => CanSyncSelected && !IsBusy);
+        UpdateCheckedCommand = new AsyncRelayCommand(() => UpdateTargetAsync(CheckedDifferences()), () => HasResult && CheckedCount > 0 && !IsBusy);
         CancelCommand = CompareCommand.CreateCancelCommand();
         CheckAllCommand = new RelayCommand(() => SetVisibleChecks(true), () => HasResult);
         UncheckAllCommand = new RelayCommand(() => SetVisibleChecks(false), () => HasResult);
@@ -98,6 +107,9 @@ public sealed class MainViewModel : ObservableObject
 
     public ObservableCollection<string> EnvironmentWarnings { get; } = [];
 
+    public RelayCommand ViewSqlCommand { get; }
+    public AsyncRelayCommand UpdateTargetCommand { get; }
+    public AsyncRelayCommand UpdateCheckedCommand { get; }
     public RelayCommand ConnectCommand { get; }
     public AsyncRelayCommand CompareCommand { get; }
     public ICommand CancelCommand { get; }
@@ -108,6 +120,27 @@ public sealed class MainViewModel : ObservableObject
     public RelayCommand CollapseAllCommand { get; }
 
     public bool IsComparing => CompareCommand.IsRunning;
+
+    public bool IsSyncing => UpdateTargetCommand?.IsRunning == true || UpdateCheckedCommand?.IsRunning == true;
+
+    private bool IsBusy => IsComparing || IsSyncing;
+
+    /// <summary>Whether the selected object can be synchronized; when not, <see cref="SyncHint"/> says why.</summary>
+    public bool CanSyncSelected =>
+        _result is not null && _selectedNode?.Difference is { } d && _scriptGenerator.CanSynchronize(d, out _);
+
+    /// <summary>The line under the diff: what Update Target will do, or why it is not available for this object.</summary>
+    public string SyncHint
+    {
+        get
+        {
+            if (_selectedNode?.Difference is not { } d)
+                return string.Empty;
+            if (!_scriptGenerator.CanSynchronize(d, out var reason))
+                return reason ?? string.Empty;
+            return $"Update Target shows the SQL and asks before changing {TargetLabel}.";
+        }
+    }
 
     public bool CanCompare => _source is not null && _target is not null;
 
@@ -167,7 +200,10 @@ public sealed class MainViewModel : ObservableObject
         set
         {
             if (SetProperty(ref _selectedNode, value))
+            {
                 Details.Show(value?.Difference);
+                OnSyncStateChanged();
+            }
         }
     }
 
@@ -295,6 +331,7 @@ public sealed class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(EqualCount));
         OnPropertyChanged(nameof(ErrorCount));
         OnCheckedChanged();
+        OnSyncStateChanged();
         CheckAllCommand.NotifyCanExecuteChanged();
         UncheckAllCommand.NotifyCanExecuteChanged();
     }
@@ -348,6 +385,110 @@ public sealed class MainViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(CheckedCount));
         OnPropertyChanged(nameof(SelectionSummary));
+        UpdateCheckedCommand.NotifyCanExecuteChanged();
+    }
+
+    private void OnSyncStateChanged()
+    {
+        OnPropertyChanged(nameof(CanSyncSelected));
+        OnPropertyChanged(nameof(SyncHint));
+        OnPropertyChanged(nameof(IsSyncing));
+        ViewSqlCommand.NotifyCanExecuteChanged();
+        UpdateTargetCommand.NotifyCanExecuteChanged();
+        UpdateCheckedCommand.NotifyCanExecuteChanged();
+        CompareCommand.NotifyCanExecuteChanged();
+        ConnectCommand.NotifyCanExecuteChanged();
+    }
+
+    private List<ObjectDifference> SelectedDifferences() =>
+        _selectedNode?.Difference is { } d ? [d] : [];
+
+    private List<ObjectDifference> CheckedDifferences() =>
+        _objectNodes.Where(n => n.IsChecked == true).Select(n => n.Difference).ToList();
+
+    private void ViewSql()
+    {
+        if (_result is null) return;
+        var script = _scriptGenerator.Generate(_result, SelectedDifferences());
+        _dialogs.ShowSyncPreview(script, allowUpdate: false);
+    }
+
+    /// <summary>
+    /// Generate, preview and confirm, then run against Target. Target is only touched after the user pressed
+    /// Update Target in the preview (and, for drops, confirmed the extra warning).
+    /// </summary>
+    private async Task UpdateTargetAsync(List<ObjectDifference> differences)
+    {
+        if (_result is null || _target is null || differences.Count == 0)
+            return;
+
+        var script = _scriptGenerator.Generate(_result, differences);
+        if (script.IsEmpty)
+        {
+            var reasons = script.Skipped.Select(s => $"• {s.Difference.QualifiedName}: {s.Reason}");
+            _dialogs.ShowInfo("Nothing to synchronize", string.Join("\n", new[] { "None of the selected objects can be synchronized." }.Concat(reasons)));
+            return;
+        }
+
+        if (!_dialogs.ShowSyncPreview(script, allowUpdate: true))
+            return;
+
+        if (script.HasDestructiveSteps)
+        {
+            var drops = string.Join("\n", script.Steps.Where(s => s.IsDestructive).Select(s => $"• {s.Description}"));
+            if (!_dialogs.Confirm("WARNING",
+                    $"This will permanently drop objects from:\n\n[{script.TargetServer}].[{script.TargetDatabase}]\n\n{drops}\n\nContinue?"))
+                return;
+        }
+
+        var target = _target;
+        var reselect = _selectedNode?.Difference is { } current ? (current.ObjectType, current.QualifiedName) : default((SchemaObjectType, string)?);
+        OnSyncStateChanged();
+        Status = $"Updating Target {TargetLabel}...";
+        _logger.LogWarning("User confirmed synchronization of {Count} change(s) to {Target}", script.Steps.Count, target.Describe());
+        try
+        {
+            var progress = new Progress<string>(m => Status = $"Updating Target: {m}");
+            var result = await Task.Run(() => _synchronization.ExecuteAsync(target, script, progress, CancellationToken.None));
+            if (result.Success)
+                _dialogs.ShowInfo("Target updated", $"{result.Message}\n\nComparing again to refresh the results.");
+            else
+                _dialogs.ShowError("Target not updated", result.Message);
+            Status = result.Message;
+        }
+        catch (DatabaseAccessException ex)
+        {
+            Status = "Update failed. Target was not changed.";
+            _dialogs.ShowError("Update failed", ex.Message);
+            return;
+        }
+        catch (InvalidOperationException ex)
+        {
+            Status = "Update refused.";
+            _dialogs.ShowError("Update refused", ex.Message);
+            return;
+        }
+        finally
+        {
+            OnSyncStateChanged();
+        }
+
+        await CompareCommand.ExecuteAsync(null);
+        if (reselect is { } r)
+            SelectedNode = FindNode(r.Item1, r.Item2);
+    }
+
+    private TreeNodeViewModel? FindNode(SchemaObjectType type, string qualifiedName)
+    {
+        foreach (var node in _objectNodes)
+        {
+            if (node.Difference.ObjectType == type && node.Difference.QualifiedName == qualifiedName)
+                return node;
+            var child = node.Children.FirstOrDefault(c => c.Difference?.ObjectType == type && c.Difference?.QualifiedName == qualifiedName);
+            if (child is not null)
+                return child;
+        }
+        return null;
     }
 }
 
