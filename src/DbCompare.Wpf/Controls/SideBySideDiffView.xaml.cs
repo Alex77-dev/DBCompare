@@ -39,8 +39,10 @@ public partial class SideBySideDiffView : UserControl
         TargetHeaderText.Text = TargetHeader;
         _source = new DiffPane(SourceEditor);
         _target = new DiffPane(TargetEditor);
-        SourceEditor.TextArea.TextView.ScrollOffsetChanged += (_, _) => SyncScroll(SourceEditor, TargetEditor);
-        TargetEditor.TextArea.TextView.ScrollOffsetChanged += (_, _) => SyncScroll(TargetEditor, SourceEditor);
+        // ScrollChanged bubbles from each editor's inner ScrollViewer and also fires when the extent changes
+        // (new text), which TextView.ScrollOffsetChanged alone missed, leaving the panes out of step.
+        SourceEditor.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) => SyncScroll(e, TargetEditor)));
+        TargetEditor.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) => SyncScroll(e, SourceEditor)));
     }
 
     public SideBySideDiff Diff
@@ -72,10 +74,11 @@ public partial class SideBySideDiffView : UserControl
         _source.Show(diff.Source);
         _target.Show(diff.Target);
         SourceEditor.ScrollToHome();
-        // Bring the first change into view once the new text has been laid out.
+        TargetEditor.ScrollToHome();
+        // Bring the first change into view once both panes have laid out their new text.
         var first = BlockStarts(diff).FirstOrDefault(-1);
         if (first > 0)
-            Dispatcher.BeginInvoke(() => ScrollToRow(first, moveCaret: true), System.Windows.Threading.DispatcherPriority.Loaded);
+            Dispatcher.BeginInvoke(() => ScrollToRow(first, moveCaret: true), System.Windows.Threading.DispatcherPriority.Background);
     }
 
     private void GoToDifference(bool forward)
@@ -100,7 +103,18 @@ public partial class SideBySideDiffView : UserControl
             SourceEditor.TextArea.Caret.Line = line;
             SourceEditor.TextArea.Caret.Column = 1;
         }
-        SourceEditor.ScrollTo(line, 1);
+        // Both panes have the same rows, so put the same row at the same offset in each.
+        _syncingScroll = true;
+        try
+        {
+            SourceEditor.ScrollTo(line, 1);
+            TargetEditor.ScrollTo(Math.Min(line, Math.Max(1, TargetEditor.Document.LineCount)), 1);
+        }
+        finally
+        {
+            _syncingScroll = false;
+        }
+        TargetEditor.ScrollToVerticalOffset(SourceEditor.VerticalOffset);
     }
 
     private static List<int> BlockStarts(SideBySideDiff diff)
@@ -119,15 +133,25 @@ public partial class SideBySideDiffView : UserControl
 
     private static bool IsChanged(DiffLineKind kind) => kind is DiffLineKind.SourceOnly or DiffLineKind.TargetOnly or DiffLineKind.Modified;
 
-    private void SyncScroll(TextEditor from, TextEditor to)
+    private void SyncScroll(ScrollChangedEventArgs e, TextEditor other)
     {
-        if (_syncingScroll)
+        if (_syncingScroll || (e.VerticalChange == 0 && e.HorizontalChange == 0 && e.ExtentHeightChange == 0))
             return;
         _syncingScroll = true;
         try
         {
-            to.ScrollToVerticalOffset(from.VerticalOffset);
-            to.ScrollToHorizontalOffset(from.HorizontalOffset);
+            if (e.VerticalChange == 0 && e.HorizontalChange == 0)
+            {
+                // Only the extent changed: a pane finished laying out new text. Source leads, so a pane whose
+                // earlier scroll was clamped against its old, shorter text catches up instead of pulling Source back.
+                if (Math.Abs(TargetEditor.VerticalOffset - SourceEditor.VerticalOffset) > 0.5)
+                    TargetEditor.ScrollToVerticalOffset(SourceEditor.VerticalOffset);
+                return;
+            }
+            if (Math.Abs(other.VerticalOffset - e.VerticalOffset) > 0.5)
+                other.ScrollToVerticalOffset(e.VerticalOffset);
+            if (Math.Abs(other.HorizontalOffset - e.HorizontalOffset) > 0.5)
+                other.ScrollToHorizontalOffset(e.HorizontalOffset);
         }
         finally
         {
