@@ -7,10 +7,12 @@ namespace DbCompare.Domain.Sql;
 /// </summary>
 public sealed class ModuleHeader
 {
-    private ModuleHeader(int verbStart, int verbEnd, string kind, IReadOnlyList<string> nameParts)
+    private ModuleHeader(int verbStart, int verbEnd, int nameStart, int nameEnd, string kind, IReadOnlyList<string> nameParts)
     {
         VerbStart = verbStart;
         VerbEnd = verbEnd;
+        NameStart = nameStart;
+        NameEnd = nameEnd;
         Kind = kind;
         NameParts = nameParts;
     }
@@ -20,6 +22,12 @@ public sealed class ModuleHeader
 
     /// <summary>Character offset just after CREATE or CREATE OR ALTER.</summary>
     public int VerbEnd { get; }
+
+    /// <summary>Character offset where the object name starts.</summary>
+    public int NameStart { get; }
+
+    /// <summary>Character offset just after the object name.</summary>
+    public int NameEnd { get; }
 
     /// <summary>VIEW, PROCEDURE, FUNCTION or TRIGGER (PROC is reported as PROCEDURE).</summary>
     public string Kind { get; }
@@ -71,9 +79,11 @@ public sealed class ModuleHeader
 
         var parts = new List<string>();
         int pos = NextSignificant(tokens, next + 1);
+        int firstName = pos, lastName = pos;
         while (pos >= 0 && tokens[pos].Kind is SqlTokenKind.Word or SqlTokenKind.QuotedIdentifier)
         {
             parts.Add(tokens[pos].Kind == SqlTokenKind.QuotedIdentifier ? SqlNormalizer.Unquote(tokens[pos].Text) : tokens[pos].Text);
+            lastName = pos;
             int dot = NextSignificant(tokens, pos + 1);
             if (dot < 0 || !tokens[dot].IsSymbol(".")) break;
             pos = NextSignificant(tokens, dot + 1);
@@ -81,13 +91,32 @@ public sealed class ModuleHeader
         if (parts.Count == 0)
             return false;
 
-        header = new ModuleHeader(offsets[i0], offsets[verbLast + 1], kind, parts);
+        header = new ModuleHeader(offsets[i0], offsets[verbLast + 1], offsets[firstName], offsets[lastName + 1], kind, parts);
         return true;
     }
 
     /// <summary>Replaces "CREATE" or "CREATE OR ALTER" with <paramref name="verb"/>, keeping every other character.</summary>
     public string WithVerb(string definition, string verb) =>
         definition[..VerbStart] + verb + definition[VerbEnd..];
+
+    /// <summary>Replaces the object name after the verb with <paramref name="name"/>, keeping every other character.</summary>
+    public string WithName(string definition, string name) =>
+        definition[..NameStart] + name + definition[NameEnd..];
+
+    /// <summary>
+    /// Rewrites "CREATE [OR ALTER] PROC|PROCEDURE name" as "CREATE {Kind} {name}", keeping the rest. For comparison
+    /// only: the header says which object it is, which the comparison already knows, so how it is spelled must not count.
+    /// </summary>
+    public string WithCanonicalHeader(string definition, string name) =>
+        definition[..VerbStart] + "CREATE " + Kind + " " + name + definition[NameEnd..];
+
+    /// <summary>
+    /// True when the name written in the header is the object's name (ignoring case and brackets; a missing schema
+    /// counts as a match). False when the definition is stale, typically after sp_rename, which does not update it.
+    /// </summary>
+    public bool NameMatches(string schema, string name) =>
+        string.Equals(Name, name, StringComparison.OrdinalIgnoreCase)
+        && (Schema is null || string.IsNullOrEmpty(schema) || string.Equals(Schema, schema, StringComparison.OrdinalIgnoreCase));
 
     private static int NextSignificant(IReadOnlyList<SqlToken> tokens, int from)
     {

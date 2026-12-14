@@ -20,8 +20,8 @@ internal static class ModuleComparison
             Schema = any.Name.Schema,
             Name = any.Name.Name,
             Status = error is not null ? DifferenceStatus.Error : DifferenceBuilder.StatusFor(source, target),
-            SourceDefinition = source?.Definition,
-            TargetDefinition = target?.Definition,
+            SourceDefinition = DisplayDefinition(source),
+            TargetDefinition = DisplayDefinition(target),
             ErrorMessage = error,
             SourceObject = source,
             TargetObject = target,
@@ -36,12 +36,30 @@ internal static class ModuleComparison
         _ => null,
     };
 
+    /// <summary>
+    /// The definition as stored, except that a stale header name (left behind by sp_rename, which does not update
+    /// sys.sql_modules) is replaced with the object's real name, so the panes never show a name neither side has.
+    /// </summary>
+    internal static string? DisplayDefinition(SqlModule? module)
+    {
+        if (module?.Definition is not { } definition || !ModuleHeader.TryParse(definition, out var header))
+            return module?.Definition;
+        return header!.NameMatches(module.Name.Schema, module.Name.Name) ? definition : header.WithName(definition, module.Name.Quoted);
+    }
+
+    private static string? CanonicalHeader(string? definition, string name) =>
+        ModuleHeader.TryParse(definition, out var header) ? header!.WithCanonicalHeader(definition!, name) : definition;
+
     /// <summary>Compares definition text and SET options. Returns false when the comparison cannot continue.</summary>
     public static bool CompareBody(ObjectDifference diff, SqlModule source, SqlModule target, ComparisonContext context)
     {
         if (diff.Status == DifferenceStatus.Error)
             return false;
-        if (!SqlNormalizer.ModulesEqual(source.Definition, target.Definition, context.Options.Normalization))
+        // The header only says which object this is, which the match already settled: compare both definitions as if
+        // they named the same object the same way, so "CREATE PROC usp_X" vs "CREATE PROCEDURE [dbo].[usp_X]",
+        // or a stale name left by sp_rename, is no difference.
+        var name = source.Name.Quoted;
+        if (!SqlNormalizer.ModulesEqual(CanonicalHeader(source.Definition, name), CanonicalHeader(target.Definition, name), context.Options.Normalization))
             diff.Differences.Add(new("Definition", null, null));
         diff.Add("ANSI_NULLS", source.UsesAnsiNulls, target.UsesAnsiNulls);
         diff.Add("QUOTED_IDENTIFIER", source.UsesQuotedIdentifier, target.UsesQuotedIdentifier);
