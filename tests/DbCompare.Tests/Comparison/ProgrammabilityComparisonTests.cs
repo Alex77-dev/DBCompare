@@ -98,6 +98,34 @@ public class ProcedureComparisonTests
     }
 
     [Fact]
+    public void Header_name_spelling_is_not_a_difference()
+    {
+        var diff = _comparer.Compare(
+            Proc("usp_Get", "CREATE PROCEDURE usp_Get AS SELECT 1"),
+            Proc("usp_Get", "CREATE PROC [dbo].[usp_Get] AS SELECT 1"), Ctx());
+        Assert.Equal(DifferenceStatus.Equal, diff.Status);
+    }
+
+    [Fact]
+    public void Stale_name_after_sp_rename_is_not_a_difference_and_is_not_shown()
+    {
+        // sp_rename changes sys.objects but not the stored text, so Source's text still says usp_Old.
+        var source = Proc("usp_New", "CREATE PROCEDURE dbo.usp_Old AS SELECT 1");
+        var target = Proc("usp_New", "CREATE PROCEDURE dbo.usp_New AS SELECT 1");
+        var diff = _comparer.Compare(source, target, Ctx());
+        Assert.Equal(DifferenceStatus.Equal, diff.Status);
+        Assert.Equal("CREATE PROCEDURE [dbo].[usp_New] AS SELECT 1", diff.SourceDefinition);
+        Assert.Equal(target.Definition, diff.TargetDefinition);
+    }
+
+    [Fact]
+    public void Stale_name_does_not_hide_a_body_change()
+    {
+        var diff = _comparer.Compare(Proc("usp_New", "CREATE PROCEDURE dbo.usp_Old AS SELECT 1"), Proc("usp_New", "CREATE PROCEDURE dbo.usp_New AS SELECT 2"), Ctx());
+        Assert.Equal("Definition", Assert.Single(diff.Differences).Property);
+    }
+
+    [Fact]
     public void Missing_procedures()
     {
         Assert.Equal(DifferenceStatus.SourceOnly, _comparer.Compare(Proc("P", Body), null, Ctx()).Status);

@@ -28,9 +28,13 @@ public partial class SideBySideDiffView : UserControl
         nameof(TargetHeader), typeof(string), typeof(SideBySideDiffView),
         new PropertyMetadata("Target", (d, e) => ((SideBySideDiffView)d).TargetHeaderText.Text = (string)e.NewValue));
 
+    private const int ContextRowsAboveDifference = 3;
+
     private readonly DiffPane _source;
     private readonly DiffPane _target;
-    private bool _syncingScroll;
+    private readonly ScrollSync _scrollSync;
+    private int _currentRow = -1;
+    private bool _navigating;
 
     public SideBySideDiffView()
     {
@@ -39,10 +43,10 @@ public partial class SideBySideDiffView : UserControl
         TargetHeaderText.Text = TargetHeader;
         _source = new DiffPane(SourceEditor);
         _target = new DiffPane(TargetEditor);
-        // ScrollChanged bubbles from each editor's inner ScrollViewer and also fires when the extent changes
-        // (new text), which TextView.ScrollOffsetChanged alone missed, leaving the panes out of step.
-        SourceEditor.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) => SyncScroll(e, TargetEditor)));
-        TargetEditor.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) => SyncScroll(e, SourceEditor)));
+        _scrollSync = new ScrollSync(SourceEditor, TargetEditor);
+        // A click in either pane makes that row the starting point for next/previous difference.
+        SourceEditor.TextArea.Caret.PositionChanged += (_, _) => OnCaretMoved(SourceEditor);
+        TargetEditor.TextArea.Caret.PositionChanged += (_, _) => OnCaretMoved(TargetEditor);
     }
 
     public SideBySideDiff Diff
@@ -71,14 +75,28 @@ public partial class SideBySideDiffView : UserControl
     private void Render()
     {
         var diff = Diff ?? SideBySideDiff.Empty;
-        _source.Show(diff.Source);
-        _target.Show(diff.Target);
-        SourceEditor.ScrollToHome();
-        TargetEditor.ScrollToHome();
+        _navigating = true;
+        try
+        {
+            _source.Show(diff.Source);
+            _target.Show(diff.Target);
+        }
+        finally
+        {
+            _navigating = false;
+        }
+        _currentRow = -1;
+        _scrollSync.Reset();
         // Bring the first change into view once both panes have laid out their new text.
         var first = BlockStarts(diff).FirstOrDefault(-1);
         if (first > 0)
-            Dispatcher.BeginInvoke(() => ScrollToRow(first, moveCaret: true), System.Windows.Threading.DispatcherPriority.Background);
+            Dispatcher.BeginInvoke(() => ScrollToRow(first), System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    private void OnCaretMoved(TextEditor editor)
+    {
+        if (!_navigating)
+            _currentRow = editor.TextArea.Caret.Line - 1;
     }
 
     private void GoToDifference(bool forward)
@@ -86,44 +104,74 @@ public partial class SideBySideDiffView : UserControl
         var starts = BlockStarts(Diff ?? SideBySideDiff.Empty);
         if (starts.Count == 0)
             return;
-        var current = SourceEditor.TextArea.Caret.Line - 1;
+        var current = CurrentRow();
         var next = forward
             ? starts.FirstOrDefault(s => s > current, starts[0])
             : starts.LastOrDefault(s => s < current, starts[^1]);
-        ScrollToRow(next, moveCaret: true);
+        ScrollToRow(next);
     }
 
-    private void ScrollToRow(int row, bool moveCaret)
+    /// <summary>
+    /// The row next/previous counts from: the last difference shown or clicked row, unless the user has since
+    /// scrolled it out of view, in which case the top of the view (so "next" means next below what is on screen).
+    /// </summary>
+    private int CurrentRow()
     {
-        if (SourceEditor.Document.LineCount == 0)
+        var textView = SourceEditor.TextArea.TextView;
+        if (!textView.VisualLinesValid || textView.VisualLines.Count == 0)
+            return _currentRow;
+        var firstVisible = textView.VisualLines[0].FirstDocumentLine.LineNumber - 1;
+        var lastVisible = textView.VisualLines[^1].LastDocumentLine.LineNumber - 1;
+        if (_currentRow >= firstVisible && _currentRow <= lastVisible)
+            return _currentRow;
+        return firstVisible - 1;
+    }
+
+    /// <summary>
+    /// Puts <paramref name="row"/> a few rows below the top of both panes. Both panes hold the same rows (padding keeps
+    /// them aligned) at the same line height, so one vertical offset, computed once, shows the same region on each side.
+    /// </summary>
+    private void ScrollToRow(int row)
+    {
+        var lineCount = SourceEditor.Document.LineCount;
+        if (lineCount == 0)
             return;
-        var line = Math.Clamp(row + 1, 1, SourceEditor.Document.LineCount);
-        if (moveCaret)
-        {
-            SourceEditor.TextArea.Caret.Line = line;
-            SourceEditor.TextArea.Caret.Column = 1;
-        }
-        // Both panes have the same rows, so put the same row at the same offset in each.
-        _syncingScroll = true;
+        var line = Math.Clamp(row + 1, 1, lineCount);
+        _currentRow = line - 1;
+
+        _navigating = true;
         try
         {
-            SourceEditor.ScrollTo(line, 1);
-            TargetEditor.ScrollTo(Math.Min(line, Math.Max(1, TargetEditor.Document.LineCount)), 1);
+            SetCaret(SourceEditor, line);
+            SetCaret(TargetEditor, line);
         }
         finally
         {
-            _syncingScroll = false;
+            _navigating = false;
         }
-        TargetEditor.ScrollToVerticalOffset(SourceEditor.VerticalOffset);
+
+        var textView = SourceEditor.TextArea.TextView;
+        var top = textView.GetVisualTopByDocumentLine(line);
+        var offset = Math.Max(0, top - ContextRowsAboveDifference * textView.DefaultLineHeight);
+        _scrollSync.ScrollBothTo(offset, horizontalOffset: 0);
+    }
+
+    private static void SetCaret(TextEditor editor, int line)
+    {
+        if (editor.Document.LineCount == 0)
+            return;
+        editor.TextArea.Caret.Line = Math.Min(line, editor.Document.LineCount);
+        editor.TextArea.Caret.Column = 1;
     }
 
     private static List<int> BlockStarts(SideBySideDiff diff)
     {
         var starts = new List<int>();
         var wasChanged = false;
-        for (var i = 0; i < diff.Source.Count; i++)
+        var rows = Math.Max(diff.Source.Count, diff.Target.Count);
+        for (var i = 0; i < rows; i++)
         {
-            var changed = IsChanged(diff.Source[i].Kind) || (i < diff.Target.Count && IsChanged(diff.Target[i].Kind));
+            var changed = (i < diff.Source.Count && IsChanged(diff.Source[i].Kind)) || (i < diff.Target.Count && IsChanged(diff.Target[i].Kind));
             if (changed && !wasChanged)
                 starts.Add(i);
             wasChanged = changed;
@@ -133,29 +181,129 @@ public partial class SideBySideDiffView : UserControl
 
     private static bool IsChanged(DiffLineKind kind) => kind is DiffLineKind.SourceOnly or DiffLineKind.TargetOnly or DiffLineKind.Modified;
 
-    private void SyncScroll(ScrollChangedEventArgs e, TextEditor other)
+    /// <summary>
+    /// Keeps the two panes at the same vertical and horizontal offset.
+    /// </summary>
+    /// <remarks>
+    /// A ScrollViewer applies a new offset only at its next layout pass and raises ScrollChanged then. The old code
+    /// treated that late event from the follower as a user scroll and pushed the leader back to an older offset, and
+    /// when the follower clamped (e.g. its longest line is shorter, so it cannot scroll as far right) it pulled the
+    /// leader back to the clamp every time: the scroll bars "froze". Here every offset this class asks for is
+    /// remembered per pane and axis, and the ScrollChanged that delivers it is not echoed back.
+    /// </remarks>
+    private sealed class ScrollSync
     {
-        if (_syncingScroll || (e.VerticalChange == 0 && e.HorizontalChange == 0 && e.ExtentHeightChange == 0))
-            return;
-        _syncingScroll = true;
-        try
+        private readonly TextEditor _source;
+        private readonly TextEditor _target;
+        private readonly Dictionary<TextEditor, double?> _pendingVertical = new();
+        private readonly Dictionary<TextEditor, double?> _pendingHorizontal = new();
+        private bool _clearQueued;
+
+        public ScrollSync(TextEditor source, TextEditor target)
         {
-            if (e.VerticalChange == 0 && e.HorizontalChange == 0)
-            {
-                // Only the extent changed: a pane finished laying out new text. Source leads, so a pane whose
-                // earlier scroll was clamped against its old, shorter text catches up instead of pulling Source back.
-                if (Math.Abs(TargetEditor.VerticalOffset - SourceEditor.VerticalOffset) > 0.5)
-                    TargetEditor.ScrollToVerticalOffset(SourceEditor.VerticalOffset);
-                return;
-            }
-            if (Math.Abs(other.VerticalOffset - e.VerticalOffset) > 0.5)
-                other.ScrollToVerticalOffset(e.VerticalOffset);
-            if (Math.Abs(other.HorizontalOffset - e.HorizontalOffset) > 0.5)
-                other.ScrollToHorizontalOffset(e.HorizontalOffset);
+            _source = source;
+            _target = target;
+            Reset();
+            source.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) => OnScrollChanged(source, target, e)));
+            target.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) => OnScrollChanged(target, source, e)));
         }
-        finally
+
+        public void Reset()
         {
-            _syncingScroll = false;
+            foreach (var editor in new[] { _source, _target })
+            {
+                _pendingVertical[editor] = null;
+                _pendingHorizontal[editor] = null;
+            }
+            Request(_source, vertical: 0, horizontal: 0, clamp: false);
+            Request(_target, vertical: 0, horizontal: 0, clamp: false);
+        }
+
+        public void ScrollBothTo(double verticalOffset, double horizontalOffset)
+        {
+            // Not clamped: new text may not be laid out yet, so the extents can still be stale. ScrollViewer clamps.
+            Request(_source, verticalOffset, horizontalOffset, clamp: false);
+            Request(_target, verticalOffset, horizontalOffset, clamp: false);
+            // Once layout has run, make sure both ended up at the same place (they can differ if one side clamped).
+            _source.Dispatcher.BeginInvoke(() =>
+            {
+                if (Math.Abs(_target.VerticalOffset - _source.VerticalOffset) > 0.5)
+                    Request(_target, _source.VerticalOffset, null, clamp: true);
+            }, System.Windows.Threading.DispatcherPriority.Loaded);
+        }
+
+        private void OnScrollChanged(TextEditor sender, TextEditor other, ScrollChangedEventArgs e)
+        {
+            // Only the editor's own ScrollViewer, not a nested one (e.g. a tooltip or completion list).
+            if (e.OriginalSource is not ScrollViewer viewer || viewer.TemplatedParent != sender)
+                return;
+
+            if (e.VerticalChange != 0)
+            {
+                if (_pendingVertical[sender] is not null)
+                    _pendingVertical[sender] = null; // Our own request arriving: don't echo it back.
+                else
+                    Request(other, e.VerticalOffset, null, clamp: true);
+            }
+
+            if (e.HorizontalChange != 0)
+            {
+                if (_pendingHorizontal[sender] is not null)
+                    _pendingHorizontal[sender] = null;
+                else
+                    Request(other, null, e.HorizontalOffset, clamp: true);
+            }
+
+            // The extent changed without a scroll: a pane finished laying out new text. Source leads, so a pane whose
+            // earlier scroll was clamped against its old, shorter text catches up instead of pulling Source back.
+            if (e.VerticalChange == 0 && e.ExtentHeightChange != 0 && _pendingVertical[_target] is null
+                && Math.Abs(_target.VerticalOffset - _source.VerticalOffset) > 0.5)
+                Request(_target, _source.VerticalOffset, null, clamp: true);
+        }
+
+        private void Request(TextEditor editor, double? vertical, double? horizontal, bool clamp)
+        {
+            if (vertical is { } v)
+            {
+                if (clamp)
+                    v = Math.Clamp(v, 0, Math.Max(0, editor.ExtentHeight - editor.ViewportHeight));
+                if (Math.Abs(editor.VerticalOffset - v) > 0.5)
+                {
+                    _pendingVertical[editor] = v;
+                    editor.ScrollToVerticalOffset(v);
+                }
+            }
+            if (horizontal is { } h)
+            {
+                if (clamp)
+                    h = Math.Clamp(h, 0, Math.Max(0, editor.ExtentWidth - editor.ViewportWidth));
+                if (Math.Abs(editor.HorizontalOffset - h) > 0.5)
+                {
+                    _pendingHorizontal[editor] = h;
+                    editor.ScrollToHorizontalOffset(h);
+                }
+            }
+            QueueClear();
+        }
+
+        /// <summary>
+        /// A request the ScrollViewer turns into no movement (it clamped to where it already was) raises no
+        /// ScrollChanged, so pending marks are dropped once layout has run, or they would swallow the user's next scroll.
+        /// </summary>
+        private void QueueClear()
+        {
+            if (_clearQueued)
+                return;
+            _clearQueued = true;
+            _source.Dispatcher.BeginInvoke(() =>
+            {
+                _clearQueued = false;
+                foreach (var editor in new[] { _source, _target })
+                {
+                    _pendingVertical[editor] = null;
+                    _pendingHorizontal[editor] = null;
+                }
+            }, System.Windows.Threading.DispatcherPriority.Loaded);
         }
     }
 
@@ -223,6 +371,8 @@ public partial class SideBySideDiffView : UserControl
                 Viewport = new Rect(0, 0, 8, 8),
                 ViewportUnits = BrushMappingMode.Absolute,
             };
+            // Rasterize the tile once instead of on every frame while scrolling.
+            RenderOptions.SetCachingHint(brush, CachingHint.Cache);
             brush.Freeze();
             return brush;
         }
